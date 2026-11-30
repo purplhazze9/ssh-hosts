@@ -379,6 +379,8 @@ static class Skin
         var cm = new ContextMenuStrip();
         cm.Font = Ui.F(10f, FontStyle.Regular);
         cm.ForeColor = Color.FromArgb(239, 232, 255);
+        cm.ShowImageMargin = false;
+        cm.ShowCheckMargin = false;
         cm.Renderer = new ToolStripProfessionalRenderer(new DarkColors());
         return cm;
     }
@@ -459,6 +461,185 @@ static class Skin
             using (var pen = new Pen(Color.FromArgb(150, 0, 0, 0), 1f)) g.DrawLine(pen, b, y, W - b, y);
             using (var pen = new Pen(Color.FromArgb(36, 255, 255, 255), 1f)) g.DrawLine(pen, b, y + 1, W - b, y + 1);
         }
+    }
+}
+
+class PopupMenu : Form
+{
+    public static DateTime LastClosed = DateTime.MinValue;
+    float S = Ui.Scale, scroll, scrollT, maxScroll, grab;
+    string[] items;
+    int cur, hot = -1, ih, visN;
+    bool drag;
+    Action<int> pick;
+    Timer tm = new Timer();
+    Stopwatch sw = Stopwatch.StartNew();
+    double last;
+    TextureBrush carbon = Skin.Carbon();
+    Font f = new Font("Tahoma", 10f);
+    StringFormat sf = new StringFormat(StringFormatFlags.NoWrap) { Trimming = StringTrimming.EllipsisCharacter, LineAlignment = StringAlignment.Center };
+
+    PopupMenu(string[] items, int cur, int width, Action<int> pick)
+    {
+        this.items = items; this.cur = cur; this.pick = pick;
+        ih = Ui.D(30);
+        visN = Math.Min(items.Length, 7);
+        FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; StartPosition = FormStartPosition.Manual; TopMost = true; KeyPreview = true;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        BackColor = Color.FromArgb(14, 9, 44);
+        ClientSize = new Size(width, visN * ih + Ui.D(8));
+        maxScroll = Math.Max(0, (items.Length - visN) * ih);
+        if (cur >= 0) { scrollT = Gfx.Clamp((cur - visN / 2) * ih, 0f, maxScroll); scroll = scrollT; }
+        tm.Interval = 16;
+        tm.Tick += delegate
+        {
+            double now = sw.Elapsed.TotalSeconds;
+            float dt = (float)Math.Min(0.1, now - last);
+            last = now;
+            if (Math.Abs(scroll - scrollT) > 0.2f) { scroll = Gfx.Ease(scroll, scrollT, dt, 18f); UpdateHot(); Invalidate(); }
+        };
+        Deactivate += delegate { Close(); };
+    }
+
+    public static void Open(Form owner, Rectangle anchor, string[] items, int cur, Action<int> pick)
+    {
+        if (items.Length == 0) return;
+        var f = new PopupMenu(items, cur, Math.Max(anchor.Width, Ui.D(190)), pick);
+        var wa = Screen.FromPoint(new Point(anchor.X, anchor.Bottom)).WorkingArea;
+        int x = anchor.X, y = anchor.Bottom + Ui.D(2);
+        if (x + f.Width > wa.Right) x = wa.Right - f.Width;
+        if (y + f.Height > wa.Bottom) y = anchor.Top - f.Height - Ui.D(2);
+        if (y < wa.Top) y = wa.Top;
+        f.Location = new Point(x, y);
+        if (owner != null) f.Show(owner); else f.Show();
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        using (var p = Gfx.Round(new RectangleF(0, 0, Width, Height), 10 * S)) Region = new Region(p);
+        tm.Start();
+    }
+    protected override void OnFormClosed(FormClosedEventArgs e) { tm.Stop(); LastClosed = DateTime.Now; base.OnFormClosed(e); }
+
+    float Inner { get { return 4 * S; } }
+    bool HasBar { get { return maxScroll > 0.5f; } }
+    RectangleF Track() { return new RectangleF(Width - Inner - 9 * S, Inner + 2 * S, 8 * S, Height - 2 * Inner - 4 * S); }
+    RectangleF Thumb()
+    {
+        var tr = Track();
+        float th = Math.Max(24 * S, tr.Height * visN / (float)items.Length);
+        return new RectangleF(tr.X, tr.Y + (maxScroll > 0 ? scroll / maxScroll : 0f) * (tr.Height - th), tr.Width, th);
+    }
+
+    int IndexAt(Point p)
+    {
+        float iw = Width - 2 * Inner - (HasBar ? 12 * S : 0);
+        if (p.X < Inner || p.X > Inner + iw) return -1;
+        int i = (int)Math.Floor((p.Y - Inner + scroll) / ih);
+        return (i >= 0 && i < items.Length && p.Y >= Inner && p.Y <= Height - Inner) ? i : -1;
+    }
+    void UpdateHot()
+    {
+        if (drag) return;
+        Point p = PointToClient(Cursor.Position);
+        if (ClientRectangle.Contains(p)) hot = IndexAt(p);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (drag)
+        {
+            var tr = Track(); var th = Thumb();
+            float range = tr.Height - th.Height;
+            if (range > 1f) { scrollT = Gfx.Clamp((e.Y - grab - tr.Y) / range * maxScroll, 0f, maxScroll); scroll = scrollT; }
+            Invalidate(); return;
+        }
+        hot = IndexAt(e.Location);
+        Invalidate();
+    }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (!drag) { hot = -1; Invalidate(); } }
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left || !HasBar) return;
+        var tr = Track(); var th = Thumb();
+        if (Gfx.Inf(th, 3 * S).Contains(e.Location)) { drag = true; grab = e.Y - th.Y; }
+        else if (Gfx.Inf(tr, 3 * S).Contains(e.Location)) scrollT = Gfx.Clamp(scrollT + (e.Y < th.Y ? -1 : 1) * visN * ih * 0.9f, 0f, maxScroll);
+    }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (drag) { drag = false; return; }
+        if (e.Button == MouseButtons.Left && hot >= 0) Choose(hot);
+    }
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        base.OnMouseWheel(e);
+        scrollT = Gfx.Clamp(scrollT - e.Delta / 120f * ih, 0f, maxScroll);
+    }
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (e.KeyCode == Keys.Escape) Close();
+        else if (e.KeyCode == Keys.Enter) { if (hot >= 0) Choose(hot); }
+        else if (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up)
+        {
+            int i = hot >= 0 ? hot : cur;
+            i = Math.Max(0, Math.Min(items.Length - 1, i + (e.KeyCode == Keys.Down ? 1 : -1)));
+            hot = i;
+            if (i * ih < scrollT) scrollT = i * ih;
+            else if ((i + 1) * ih > scrollT + visN * ih) scrollT = (i + 1) * ih - visN * ih;
+            Invalidate();
+        }
+    }
+    void Choose(int i) { Close(); pick(i); }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        var rc = ClientRectangle;
+        using (var br = new LinearGradientBrush(rc, Color.FromArgb(26, 15, 74), Color.FromArgb(10, 6, 34), 90f)) g.FillRectangle(br, rc);
+        g.FillRectangle(carbon, rc);
+        float iw = Width - 2 * Inner - (HasBar ? 12 * S : 0);
+        g.SetClip(new RectangleF(Inner, Inner, Width - 2 * Inner, Height - 2 * Inner));
+        for (int i = 0; i < items.Length; i++)
+        {
+            float y = Inner + i * ih - scroll;
+            if (y + ih < 0 || y > Height) continue;
+            var r = new RectangleF(Inner, y + 1 * S, iw, ih - 2 * S);
+            if (i == hot)
+                using (var p = Gfx.Round(r, 6 * S))
+                {
+                    using (var br = new LinearGradientBrush(r, Color.FromArgb(130, 98, 238), Color.FromArgb(76, 48, 170), 90f)) g.FillPath(br, p);
+                    using (var pen = new Pen(Color.FromArgb(170, 183, 156, 255), 1f)) g.DrawPath(pen, p);
+                }
+            if (i == cur) Gfx.Led(g, r.X + 8 * S, r.Y + r.Height / 2f - 3 * S, 6 * S, Color.FromArgb(61, 255, 90));
+            Gfx.GlowText(g, items[i], f, new RectangleF(r.X + 22 * S, r.Y, r.Width - 28 * S, r.Height), i == hot ? Color.White : Gfx.Rgb(0xe4dcff), Color.Empty, 1f, sf);
+        }
+        g.ResetClip();
+        if (HasBar)
+        {
+            var tr = Track(); var th = Thumb();
+            using (var p = Gfx.Round(new RectangleF(tr.X + 1.5f * S, tr.Y, tr.Width - 3 * S, tr.Height), 2.5f * S))
+            {
+                using (var b = new SolidBrush(Color.FromArgb(160, 0, 0, 0))) g.FillPath(b, p);
+                using (var pen = new Pen(Color.FromArgb(40, 255, 255, 255), 1f)) g.DrawPath(pen, p);
+            }
+            bool act = drag || Gfx.Inf(th, 3 * S).Contains(PointToClient(Cursor.Position));
+            using (var p = Gfx.Round(th, th.Width / 2f))
+            {
+                if (act) using (var pen = new Pen(Color.FromArgb(90, 120, 220, 255), 3 * S)) g.DrawPath(pen, p);
+                using (var br = new LinearGradientBrush(th, act ? Gfx.Rgb(0xffffff) : Gfx.Rgb(0xe6ecfb), act ? Gfx.Rgb(0x9aa6d0) : Gfx.Rgb(0x7882a8), 0f)) g.FillPath(br, p);
+                using (var pen = new Pen(Color.FromArgb(180, 40, 40, 90), 1f)) g.DrawPath(pen, p);
+            }
+        }
+        using (var p = Gfx.Round(new RectangleF(1 * S, 1 * S, Width - 2 * S, Height - 2 * S), 9 * S))
+        using (var cb = Gfx.Chrome(new RectangleF(0, 0, Width, Height)))
+        using (var pen = new Pen(cb, 2 * S)) g.DrawPath(pen, p);
     }
 }
 
@@ -577,14 +758,9 @@ class PickBox : Control, IStep
     {
         base.OnMouseUp(e);
         if (e.Button != MouseButtons.Left) return;
-        var cm = Skin.Menu();
-        for (int i = 0; i < Items.Count; i++)
-        {
-            int n = i;
-            cm.Items.Add(Items[i], null, delegate { idx = n; Invalidate(); var h = Changed; if (h != null) h(this, EventArgs.Empty); });
-        }
-        cm.MinimumSize = new Size(Width - 2 * (int)pad, 0);
-        cm.Show(this, new Point((int)pad, Height - (int)pad));
+        if ((DateTime.Now - PopupMenu.LastClosed).TotalMilliseconds < 250) return;
+        var scr = RectangleToScreen(new Rectangle((int)pad, (int)pad, Width - 2 * (int)pad, Height - 2 * (int)pad));
+        PopupMenu.Open(FindForm(), scr, Items.ToArray(), idx, delegate(int n) { idx = n; Invalidate(); var h = Changed; if (h != null) h(this, EventArgs.Empty); });
     }
     public void Step(float dt)
     {
@@ -1292,6 +1468,8 @@ class HostsView : Control
     static readonly int[] KIND = new int[] { 0, 1, 2, 0, 1, 2 };
 
     float S = Ui.Scale, zoom = 1f;
+    bool sbHot, sbDrag;
+    float sbGrab;
     public bool NoKeys;
     Config cfg;
     List<Card> all = new List<Card>(), vis = new List<Card>();
@@ -1471,17 +1649,47 @@ class HostsView : Control
         Notify();
     }
 
-    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); SetHot(HitTest(e.Location)); }
-    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); SetHot(null); down = null; }
+    RectangleF SbTrack() { return new RectangleF(Width - 14 * S, 6 * S, 10 * S, Height - 12 * S); }
+    RectangleF SbThumb()
+    {
+        var tr = SbTrack();
+        float th = Math.Max(30 * S, tr.Height * Height / (maxScroll + Height));
+        return new RectangleF(tr.X, tr.Y + (maxScroll > 0f ? scroll / maxScroll : 0f) * (tr.Height - th), tr.Width, th);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (sbDrag)
+        {
+            var tr = SbTrack(); var th = SbThumb();
+            float range = tr.Height - th.Height;
+            if (range > 1f) { scrollT = Gfx.Clamp((e.Y - sbGrab - tr.Y) / range * maxScroll, 0f, maxScroll); scroll = scrollT; }
+            return;
+        }
+        bool over = maxScroll > 0.5f && Gfx.Inf(SbTrack(), 4 * S).Contains(e.Location);
+        sbHot = over;
+        if (over) { SetHot(null); Cursor = Cursors.Default; return; }
+        SetHot(HitTest(e.Location));
+    }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); sbHot = false; SetHot(null); down = null; }
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
         Focus();
+        if (e.Button == MouseButtons.Left && maxScroll > 0.5f && Gfx.Inf(SbTrack(), 4 * S).Contains(e.Location))
+        {
+            var th = SbThumb();
+            if (Gfx.Inf(th, 4 * S).Contains(e.Location)) { sbDrag = true; sbGrab = e.Y - th.Y; }
+            else scrollT = Gfx.Clamp(scrollT + (e.Y < th.Y ? -1 : 1) * Height * 0.9f, 0f, maxScroll);
+            return;
+        }
         if (e.Button == MouseButtons.Left) down = hot;
     }
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (sbDrag) { sbDrag = false; return; }
         if (e.Button == MouseButtons.Left && down != null && down == hot)
         {
             sel = down; Notify();
@@ -1572,6 +1780,42 @@ class HostsView : Control
         }
     }
 
+    void DrawScroll(Graphics g)
+    {
+        if (maxScroll < 0.5f) return;
+        var tr = SbTrack(); var th = SbThumb();
+        bool act = sbHot || sbDrag;
+        using (var p = Gfx.Round(new RectangleF(tr.X + 2.5f * S, tr.Y, tr.Width - 5 * S, tr.Height), 2.5f * S))
+        {
+            using (var b = new SolidBrush(Color.FromArgb(150, 0, 0, 0))) g.FillPath(b, p);
+            using (var pen = new Pen(Color.FromArgb(40, 255, 255, 255), 1f)) g.DrawPath(pen, p);
+        }
+        var tb = new RectangleF(th.X + (act ? 0.5f : 1.5f) * S, th.Y, th.Width - (act ? 1f : 3f) * S, th.Height);
+        using (var p = Gfx.Round(tb, tb.Width / 2f))
+        {
+            if (act) using (var pen = new Pen(Color.FromArgb(90, 120, 220, 255), 3 * S)) g.DrawPath(pen, p);
+            using (var br = new LinearGradientBrush(tb, act ? Gfx.Rgb(0xffffff) : Gfx.Rgb(0xe6ecfb), act ? Gfx.Rgb(0x9aa6d0) : Gfx.Rgb(0x7882a8), 0f)) g.FillPath(br, p);
+            using (var pen = new Pen(Color.FromArgb(180, 40, 40, 90), 1f)) g.DrawPath(pen, p);
+        }
+    }
+
+    void DrawBase(Graphics g)
+    {
+        if (Width < 2 || Height < 2) return;
+        var full = new Rectangle(0, 0, Width, Height);
+        using (var br = new LinearGradientBrush(full, Color.FromArgb(12, 7, 40), Color.FromArgb(21, 12, 64), 90f)) g.FillRectangle(br, full);
+    }
+
+    void DrawEdges(Graphics g)
+    {
+        int w = Width, h = Height, e = (int)(8 * S) + 1, tp = (int)(12 * S) + 1;
+        if (w < 2 * e || h < 2 * tp) return;
+        using (var br = new LinearGradientBrush(new Rectangle(0, 0, w, tp), Color.FromArgb(210, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), 90f)) g.FillRectangle(br, 0, 0, w, tp);
+        using (var br = new LinearGradientBrush(new Rectangle(0, 0, e, h), Color.FromArgb(150, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), 0f)) g.FillRectangle(br, 0, 0, e, h);
+        using (var br = new LinearGradientBrush(new Rectangle(w - e, 0, e, h), Color.FromArgb(0, 0, 0, 0), Color.FromArgb(150, 0, 0, 0), 0f)) g.FillRectangle(br, w - e, 0, e, h);
+        using (var pen = new Pen(Color.FromArgb(60, 255, 255, 255), 1f)) g.DrawLine(pen, 0, h - 1, w, h - 1);
+    }
+
     void DrawMandala(Graphics g)
     {
         float u = Math.Max(1f, Height / 340f);
@@ -1636,10 +1880,9 @@ class HostsView : Control
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.InterpolationMode = InterpolationMode.HighQualityBilinear;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-        if (bg == null) BuildBg();
-        g.DrawImageUnscaled(bg, 0, 0);
+        DrawBase(g);
         DrawMandala(g);
-        g.DrawImageUnscaled(bgEdge, 0, 0);
+        DrawEdges(g);
         Card top = null;
         foreach (var c in vis) { if (c == hot) { top = c; continue; } DrawCard(g, c); }
         if (top != null) DrawCard(g, top);
@@ -1647,13 +1890,7 @@ class HostsView : Control
             using (var f = new Font("Tahoma", 10f))
             using (var cf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                 Gfx.GlowText(g, "Хостов пока нет. Нажмите «+ Хост» и вставьте команду ssh.", f, new RectangleF(16 * S, 0, Width - 32 * S, Height), Gfx.Rgb(0xd6c8ff), Color.Empty, 1f, cf);
-        if (maxScroll > 0.5f)
-        {
-            float th = Math.Max(24 * S, Height * Height / (maxScroll + Height));
-            float ty = scroll / maxScroll * (Height - th - 8 * S) + 4 * S;
-            using (var p = Gfx.Round(new RectangleF(Width - 8 * S, ty, 4 * S, th), 2 * S))
-            using (var b = new SolidBrush(Color.FromArgb(150, 200, 190, 255))) g.FillPath(b, p);
-        }
+        DrawScroll(g);
     }
 
     void DrawCard(Graphics g, Card c)
@@ -2114,7 +2351,7 @@ class MainForm : Form
 
     protected override CreateParams CreateParams
     {
-        get { var cp = base.CreateParams; cp.Style |= 0x20000 | 0x80000 | 0x40000; return cp; }
+        get { var cp = base.CreateParams; cp.Style |= 0x20000 | 0x80000 | 0x40000; cp.ExStyle |= 0x02000000; return cp; }
     }
 
     void DoLayout()
@@ -2342,24 +2579,22 @@ class MainForm : Form
 
     void OnMenu(HostItem h, Point pt)
     {
-        var cm = Skin.Menu();
-        cm.Items.Add("Подключиться", null, delegate { OnActivate(h); });
-        cm.Items.Add("Изменить", null, delegate
+        PopupMenu.Open(this, new Rectangle(pt.X, pt.Y, 0, 0), new string[] { "Подключиться", "Изменить", "Дублировать", "Удалить" }, -1, delegate(int i)
         {
-            using (var d = new HostDialog(cfg, h, false))
-                if (d.ShowDialog(this) == DialogResult.OK) { Store.Save(cfg); view.Sync(); UpdateStatus(); }
-        });
-        cm.Items.Add("Дублировать", null, delegate
-        {
-            cfg.Hosts.Add(new HostItem { Name = h.Name + " (копия)", Command = h.Command, Key = h.Key });
-            Store.Save(cfg); view.Sync(); UpdateStatus();
-        });
-        cm.Items.Add("Удалить", null, delegate
-        {
-            if (Dlg.Box(this, "Удалить хост «" + h.Name + "»?", "SSH Hosts", true) == DialogResult.Yes)
+            if (i == 0) OnActivate(h);
+            else if (i == 1)
+            {
+                using (var d = new HostDialog(cfg, h, false))
+                    if (d.ShowDialog(this) == DialogResult.OK) { Store.Save(cfg); view.Sync(); UpdateStatus(); }
+            }
+            else if (i == 2)
+            {
+                cfg.Hosts.Add(new HostItem { Name = h.Name + " (копия)", Command = h.Command, Key = h.Key });
+                Store.Save(cfg); view.Sync(); UpdateStatus();
+            }
+            else if (Dlg.Box(this, "Удалить хост «" + h.Name + "»?", "SSH Hosts", true) == DialogResult.Yes)
             { cfg.Hosts.Remove(h); Store.Save(cfg); view.Sync(); UpdateStatus(); }
         });
-        cm.Show(pt);
     }
 }
 
